@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ads Board</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/vendor/chart.umd.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">Ads Board</div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="products">Products &amp; refunds</button>
+    <button data-tab="ads">Google Ads spend</button>
+    <button data-tab="rules">Stop rules</button>
+    <button data-tab="stores">Stores</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+  <div class="spacer"></div>
+  <button class="btn" id="logout">Sign out</button>
+</header>
+
+<main>
+  <div class="filters" id="filters">
+    <div class="seg" id="ranges">
+      <button data-r="today">Today</button><button data-r="yesterday">Yesterday</button>
+      <button data-r="7">7 days</button><button data-r="30" class="on">30 days</button>
+      <button data-r="mtd">This month</button><button data-r="lastm">Last month</button><button data-r="90">90 days</button>
+    </div>
+    <input type="date" id="from"> <span class="muted">→</span> <input type="date" id="to">
+    <div class="seg" id="curseg"><button data-c="EUR" class="on">EUR</button><button data-c="USD">USD</button></div>
+    <select id="storeFilter" class="hidden"><option value="">All stores</option></select>
+    <span class="muted small" id="fxinfo"></span>
+  </div>
+
+  <!-- OVERVIEW -->
+  <section id="tab-overview">
+    <div class="grid kpis" id="kpis"></div>
+    <div class="grid two">
+      <div class="card"><h3>Total sales per day <span class="sub" id="salesSub"></span></h3><div class="chart-box"><canvas id="chSales"></canvas></div></div>
+      <div class="card"><h3>Google Ads spend per day <span class="sub">from daily CSV uploads</span></h3><div class="chart-box"><canvas id="chSpend"></canvas></div><div class="muted small" id="spendNote"></div></div>
+    </div>
+    <div class="card">
+      <h3>By store</h3>
+      <div class="table-wrap"><table id="tblStores"></table></div>
+      <p class="muted small">Total sales = product sales − discounts + shipping + taxes, on the order date, before refunds. Refunds are counted on the day they were issued. Net = total sales − refunds. ROAS here = total sales ÷ ad spend (blended).</p>
+    </div>
+  </section>
+
+  <!-- PRODUCTS -->
+  <section id="tab-products" class="hidden">
+    <div class="card">
+      <h3>Products across all stores <span class="sub">revenue, discounts and refunds by product</span></h3>
+      <div class="filters"><input id="prodSearch" placeholder="Search product…" style="min-width:260px"> <span class="muted small" id="prodCount"></span></div>
+      <div class="table-wrap"><table id="tblProducts"></table></div>
+    </div>
+  </section>
+
+  <!-- ADS -->
+  <section id="tab-ads" class="hidden">
+    <div class="card" style="margin-bottom:16px">
+      <h3>Upload Google Ads CSV</h3>
+      <div class="form-grid">
+        <label>Store this account advertises<select id="upStore"></select></label>
+        <label>Account label (optional)<input id="upLabel" placeholder="e.g. DE main account"></label>
+        <label>Ad account currency<select id="upCur"><option value="">Auto / store default</option><option>USD</option><option>EUR</option><option>GBP</option><option>DKK</option></select></label>
+        <label>CSV file(s)<input type="file" id="upFile" accept=".csv,.tsv,.txt" multiple></label>
+      </div>
+      <p class="muted small">Accepted: <b>Products report</b> (Item ID, Impr., Clicks, Cost, Conversions, Conv. value; line 2 = date range) for stop rules, and any <b>report segmented by Day</b> (Day, Campaign, Cost…) for daily / weekly spend. "All time" reports are refused: export a fixed date range.</p>
+      <button class="btn primary" id="upBtn">Upload</button> <span id="upMsg" class="small muted"></span>
+    </div>
+    <div class="grid kpis" id="adsKpis"></div>
+    <div class="grid two">
+      <div class="card"><h3>Spend per day</h3><div class="chart-box"><canvas id="chAds"></canvas></div><div id="anoms" class="small"></div></div>
+      <div class="card"><h3>Spend by store</h3><div class="table-wrap"><table id="tblAdsStores"></table></div></div>
+    </div>
+    <div class="grid two">
+      <div class="card"><h3>Campaigns</h3><div class="table-wrap" style="max-height:420px"><table id="tblCampaigns"></table></div></div>
+      <div class="card"><h3>Spend by product <span class="sub">latest product report per store</span></h3><div class="table-wrap" style="max-height:420px"><table id="tblAdsProducts"></table></div></div>
+    </div>
+    <div class="card"><h3>Uploaded files</h3><div class="table-wrap"><table id="tblUploads"></table></div></div>
+  </section>
+
+  <!-- RULES -->
+  <section id="tab-rules" class="hidden">
+    <div class="card" style="margin-bottom:16px">
+      <h3>Run stop rules</h3>
+      <div class="filters">
+        <select id="anaUpload" style="min-width:420px"></select>
+        <button class="btn primary" id="anaRun">Analyse</button>
+        <span class="muted small">Pick a Google Ads <b>product report</b>. Shopify revenue is pulled live for the exact same dates.</span>
+      </div>
+    </div>
+    <div id="anaOut"></div>
+  </section>
+
+  <!-- STORES -->
+  <section id="tab-stores" class="hidden">
+    <div class="card" style="margin-bottom:16px">
+      <h3>Connected stores <button class="btn" id="syncAll" style="float:right">Sync all now</button></h3>
+      <div class="table-wrap"><table id="tblStoreList"></table></div>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <h3 id="storeFormTitle">Connect a store</h3>
+      <input type="hidden" id="sfId">
+      <div class="form-grid">
+        <label>Store name<input id="sfName" placeholder="Germany: Selmira"></label>
+        <label>myshopify domain<input id="sfDomain" placeholder="abc123.myshopify.com"></label>
+        <label>Connection type<select id="sfAuth"><option value="client">Dev Dashboard app (client ID + secret)</option><option value="token">Existing custom app token (shpat_…)</option></select></label>
+        <label class="sf-client">Client ID<input id="sfClientId" autocomplete="off"></label>
+        <label class="sf-client">Client secret<input id="sfClientSecret" type="password" autocomplete="off"></label>
+        <label class="sf-token hidden">Admin API access token<input id="sfToken" type="password" autocomplete="off"></label>
+        <label>Google item ID country<input id="sfCountry" placeholder="de / us / gb / dk"></label>
+        <label>Google Ads account currency<select id="sfAdsCur"><option>USD</option><option>EUR</option><option>GBP</option><option>DKK</option></select></label>
+        <label>Gross margin % (optional)<input id="sfMargin" type="number" step="0.1" placeholder="e.g. 45"></label>
+        <label>History to sync (days)<input id="sfBackfill" type="number" value="120"></label>
+      </div>
+      <p><button class="btn primary" id="sfSave">Test &amp; connect</button> <button class="btn hidden" id="sfCancel">Cancel edit</button> <span id="sfMsg" class="small"></span></p>
+      <details>
+        <summary>How to get the credentials for a store (5 minutes per store)</summary>
+        <ol class="steps small">
+          <li>Go to <a href="https://dev.shopify.com/dashboard" target="_blank" rel="noopener">dev.shopify.com/dashboard</a> (the Dev Dashboard, using the same login as the store owner), then <b>Apps → Create app</b>. Name it "Ads Board".</li>
+          <li>In the app's version, set <b>Access scopes</b>: <code>read_orders</code>, <code>read_products</code>. For orders older than 60 days also add <code>read_all_orders</code>. Release the version.</li>
+          <li>Install the app on the store (the store must be in the same Shopify organization as the app).</li>
+          <li>Copy the <b>Client ID</b> and <b>Client secret</b> from the app's Settings and paste them here. The app requests a fresh 24-hour token automatically.</li>
+          <li>Already have an old custom app made in the Shopify admin with an <code>shpat_…</code> token? Choose "Existing custom app token" instead.</li>
+        </ol>
+      </details>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="tab-settings" class="hidden">
+    <div class="card">
+      <h3>Stop-rule thresholds <span class="sub">from google-ads-stop-rules.md, editable</span></h3>
+      <div class="form-grid" id="rulesForm"></div>
+      <p><button class="btn primary" id="rulesSave">Save rules</button> <span id="rulesMsg" class="small muted"></span></p>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h3>Applied exclusions <span class="sub">used to flag products still spending after exclusion</span></h3>
+      <div class="table-wrap" style="max-height:360px"><table id="tblExcl"></table></div>
+    </div>
+  </section>
+</main>
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>
