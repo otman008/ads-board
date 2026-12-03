@@ -4,6 +4,7 @@ const cron = require('node-cron');
 const { db, getRules, setRules } = require('./lib/db');
 const { encrypt, sign, verify, safeEqual } = require('./lib/crypto');
 const shopify = require('./lib/shopify');
+const flowmail = require('./lib/flowmail');
 const fx = require('./lib/fx');
 const { parseAdsCsv } = require('./lib/ads');
 const { analyze } = require('./lib/rules');
@@ -62,7 +63,7 @@ const r2 = v => Math.round((v || 0) * 100) / 100;
 
 // ---------- stores ----------
 const publicStore = s => ({
-  id: s.id, name: s.name, domain: s.domain, auth_type: s.auth_type, currency: s.currency, timezone: s.timezone,
+  id: s.id, name: s.name, domain: s.domain, auth_type: s.auth_type, flowmail_id: s.flowmail_id, currency: s.currency, timezone: s.timezone,
   item_country: s.item_country, ads_currency: s.ads_currency, margin_pct: s.margin_pct, backfill_days: s.backfill_days,
   last_sync: s.last_sync, sync_status: s.sync_status, sync_error: s.sync_error,
   orders: db.prepare('SELECT COUNT(*) n, MIN(day) mn, MAX(day) mx FROM orders WHERE store_id=?').get(s.id),
@@ -93,6 +94,40 @@ app.post('/api/stores', wrap(async (req, res) => {
     .run({ ...row, currency: shop.currencyCode, timezone: shop.ianaTimezone });
   shopify.syncStore(info.lastInsertRowid, { full: true });
   res.json({ id: info.lastInsertRowid, shop });
+}));
+
+// ---------- flowmail: reuse its store connections ----------
+app.get('/api/flowmail/stores', wrap(async (req, res) => {
+  if (!flowmail.enabled()) return res.json({ enabled: false, stores: [] });
+  const imported = new Map(db.prepare('SELECT id, flowmail_id FROM stores WHERE flowmail_id IS NOT NULL').all().map(s => [s.flowmail_id, s.id]));
+  const stores = (await flowmail.listStores()).map(s => ({ ...s, imported: imported.has(s.id) }));
+  res.json({ enabled: true, stores });
+}));
+app.post('/api/flowmail/import', wrap(async (req, res) => {
+  const want = new Set(req.body?.ids || []);
+  const all = await flowmail.listStores();
+  const results = [];
+  for (const f of all) {
+    if (want.size ? !want.has(f.id) : f.status === 'uninstalled') continue;
+    if (!f.has_orders) { results.push({ name: f.name, error: 'flowmail token has no read_orders scope' }); continue; }
+    const domain = shopify.normDomain(f.shop_domain);
+    const existing = db.prepare('SELECT id FROM stores WHERE domain=?').get(domain);
+    try {
+      const probe = { id: -1, domain, auth_type: 'flowmail', flowmail_id: f.id };
+      const shop = await shopify.testConnection(probe);
+      let id;
+      if (existing) {
+        db.prepare("UPDATE stores SET auth_type='flowmail', flowmail_id=?, currency=?, timezone=? WHERE id=?").run(f.id, shop.currencyCode, shop.ianaTimezone, existing.id);
+        id = existing.id;
+      } else {
+        id = db.prepare(`INSERT INTO stores(name,domain,auth_type,flowmail_id,currency,timezone,ads_currency,backfill_days) VALUES(?,?,'flowmail',?,?,?,'USD',?)`)
+          .run(f.name || shop.name, domain, f.id, shop.currencyCode, shop.ianaTimezone, f.has_all_orders ? 120 : 60).lastInsertRowid;
+      }
+      results.push({ name: f.name, id, currency: shop.currencyCode, history_days: f.has_all_orders ? 120 : 60 });
+      shopify.syncStore(id, { full: !existing });
+    } catch (e) { results.push({ name: f.name, error: e.message }); }
+  }
+  res.json({ results });
 }));
 
 app.patch('/api/stores/:id', wrap(async (req, res) => {

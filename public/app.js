@@ -295,11 +295,37 @@ async function runAnalysis() {
 }
 
 // ---------- stores ----------
+async function loadFlowmail() {
+  const d = await api('/api/flowmail/stores').catch(e => ({ enabled: true, error: e.message, stores: [] }));
+  $('#fmCard').classList.toggle('hidden', !d.enabled);
+  if (!d.enabled) return;
+  if (d.error) { $('#tblFm').innerHTML = `<tr><td class="empty">${esc(d.error)}</td></tr>`; return; }
+  renderTable($('#tblFm'), [
+    { k: 'pick', label: '', html: s => s.imported ? '✓' : `<input type="checkbox" data-fm="${esc(s.id)}" ${s.status !== 'uninstalled' && s.has_orders ? 'checked' : 'disabled'}>` },
+    { k: 'name', label: 'Store', html: s => `<b>${esc(s.name)}</b><div class="muted small mono">${esc(s.shop_domain)}</div>` },
+    { k: 'status', label: 'flowmail status' },
+    { k: 'scopes', label: 'Access', html: s => `${s.has_orders ? 'orders ✓' : '<span style="color:var(--critical)">no read_orders</span>'} · ${s.has_all_orders ? 'full history' : '60 days'}` },
+    { k: 'imported', label: 'In Ads Board', fmt: v => v ? 'imported' : '' },
+  ], d.stores, { empty: 'No stores in flowmail.' });
+}
+$('#fmImport').onclick = async () => {
+  const ids = $$('[data-fm]').filter(c => c.checked).map(c => c.dataset.fm);
+  if (!ids.length) return toast('Nothing selected');
+  $('#fmImport').disabled = true; $('#fmMsg').textContent = 'Connecting…';
+  try {
+    const r = await api('/api/flowmail/import', { method: 'POST', body: { ids } });
+    $('#fmMsg').innerHTML = r.results.map(x => x.error ? `<span style="color:var(--critical)">${esc(x.name)}: ${esc(x.error)}</span>` : `${esc(x.name)} ✓ (${esc(x.currency)}, syncing ${x.history_days} days)`).join('<br>');
+    loadStores();
+  } catch (e) { $('#fmMsg').textContent = e.message; }
+  finally { $('#fmImport').disabled = false; }
+};
 async function loadStores() {
+  loadFlowmail();
   const ss = await api('/api/stores'); state.stores = ss;
   renderTable($('#tblStoreList'), [
     { k: 'name', label: 'Store', html: s => `<b>${esc(s.name)}</b><div class="muted small mono">${esc(s.domain)}</div>` },
     { k: 'currency', label: 'Currency', html: s => `${esc(s.currency || '?')} <span class="muted small">ads: ${esc(s.ads_currency)}</span>` },
+    { k: 'auth_type', label: 'Connection', fmt: v => v === 'flowmail' ? 'via flowmail' : v === 'client' ? 'Dev Dashboard app' : 'token' },
     { k: 'item_country', label: 'Item ID', fmt: v => v || '–' },
     { k: 'margin_pct', label: 'Margin', fmt: v => v ? `${v}%` : '–' },
     { k: 'orders', label: 'Orders synced', html: s => `${fmtNum(s.orders.n)}<div class="muted small">${s.orders.mn || ''} → ${s.orders.mx || ''}</div>` },

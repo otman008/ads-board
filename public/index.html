@@ -97,6 +97,12 @@
 
   <!-- STORES -->
   <section id="tab-stores" class="hidden">
+    <div class="card hidden" id="fmCard" style="margin-bottom:16px">
+      <h3>Import stores from flowmail <span class="sub">uses flowmail's existing Shopify connection, no new app needed</span></h3>
+      <div class="table-wrap" style="max-height:360px"><table id="tblFm"></table></div>
+      <p><button class="btn primary" id="fmImport">Import selected</button> <span id="fmMsg" class="small"></span></p>
+      <p class="muted small">flowmail's token can read orders and products. Without the <code>read_all_orders</code> scope Shopify only returns the last 60 days of orders, which is enough for daily revenue and 30-day stop-rule runs.</p>
+    </div>
     <div class="card" style="margin-bottom:16px">
       <h3>Connected stores <button class="btn" id="syncAll" style="float:right">Sync all now</button></h3>
       <div class="table-wrap"><table id="tblStoreList"></table></div>

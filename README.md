@@ -17,6 +17,8 @@ Multi-store Shopify revenue dashboard + Google Ads product stop rules.
 | `DATA_DIR` | on Railway | Mount a volume (e.g. `/data`) and set `DATA_DIR=/data` |
 | `SHOPIFY_API_VERSION` | no | Default `2026-04` |
 | `SYNC_CRON` | no | Default `7 */2 * * *` (UTC) |
+| `FLOWMAIL_DATABASE_URL` | no | flowmail Postgres URL; enables "Import from flowmail" |
+| `FLOWMAIL_ENCRYPTION_KEY` | no | flowmail ENCRYPTION_KEY, to read its stored Shopify tokens |
 
 ## Connecting a store
 
