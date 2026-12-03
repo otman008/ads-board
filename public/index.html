@@ -11,9 +11,12 @@
   <div class="brand">Ads Board</div>
   <nav class="tabs" id="tabs">
     <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="monthly">Monthly</button>
     <button data-tab="products">Products &amp; refunds</button>
-    <button data-tab="ads">Google Ads spend</button>
+    <button data-tab="ads">Google Ads</button>
     <button data-tab="rules">Stop rules</button>
+    <button data-tab="analysis">Analysis &amp; AI</button>
+    <button data-tab="guide">Report guide</button>
     <button data-tab="stores">Stores</button>
     <button data-tab="settings">Settings</button>
   </nav>
@@ -27,7 +30,9 @@
       <button data-r="today">Today</button><button data-r="yesterday">Yesterday</button>
       <button data-r="7">7 days</button><button data-r="30" class="on">30 days</button>
       <button data-r="mtd">This month</button><button data-r="lastm">Last month</button><button data-r="90">90 days</button>
+      <button data-r="365">12 months</button><button data-r="all">All time</button>
     </div>
+    <div class="seg" id="grainseg" title="Chart grouping"><button data-g="day" class="on">Day</button><button data-g="week">Week</button><button data-g="month">Month</button></div>
     <input type="date" id="from"> <span class="muted">→</span> <input type="date" id="to">
     <div class="seg" id="curseg"><button data-c="EUR" class="on">EUR</button><button data-c="USD">USD</button></div>
     <select id="storeFilter" class="hidden"><option value="">All stores</option></select>
@@ -38,14 +43,24 @@
   <section id="tab-overview">
     <div class="grid kpis" id="kpis"></div>
     <div class="grid two">
-      <div class="card"><h3>Total sales per day <span class="sub" id="salesSub"></span></h3><div class="chart-box"><canvas id="chSales"></canvas></div></div>
-      <div class="card"><h3>Google Ads spend per day <span class="sub">from daily CSV uploads</span></h3><div class="chart-box"><canvas id="chSpend"></canvas></div><div class="muted small" id="spendNote"></div></div>
+      <div class="card"><h3><span class="grain-label">Total sales per day</span> <span class="sub" id="salesSub"></span></h3><div class="chart-box"><canvas id="chSales"></canvas></div></div>
+      <div class="card"><h3><span class="grain-label-s">Google Ads spend per day</span> <span class="sub">from campaign CSV uploads</span></h3><div class="chart-box"><canvas id="chSpend"></canvas></div><div class="muted small" id="spendNote"></div></div>
     </div>
     <div class="card">
       <h3>By store</h3>
       <div class="table-wrap"><table id="tblStores"></table></div>
       <p class="muted small">Total sales = product sales − discounts + shipping + taxes, on the order date, before refunds. Refunds are counted on the day they were issued. Net = total sales − refunds. ROAS here = total sales ÷ ad spend (blended).</p>
     </div>
+  </section>
+
+  <!-- MONTHLY -->
+  <section id="tab-monthly" class="hidden">
+    <div class="grid two">
+      <div class="card"><h3>Total sales per month</h3><div class="chart-box"><canvas id="chMSales"></canvas></div></div>
+      <div class="card"><h3>Ad spend per month</h3><div class="chart-box"><canvas id="chMSpend"></canvas></div></div>
+    </div>
+    <div class="card" style="margin-bottom:16px"><h3>All stores by month</h3><div class="table-wrap"><table id="tblMonths"></table></div></div>
+    <div class="card"><h3>Store × month <span class="sub">profit = total sales × margin − ad spend (stores with a margin set)</span></h3><div class="table-wrap"><table id="tblMonthStores"></table></div></div>
   </section>
 
   <!-- PRODUCTS -->
@@ -67,7 +82,7 @@
         <label>Ad account currency<select id="upCur"><option value="">Auto / store default</option><option>USD</option><option>EUR</option><option>GBP</option><option>DKK</option></select></label>
         <label>CSV file(s)<input type="file" id="upFile" accept=".csv,.tsv,.txt" multiple></label>
       </div>
-      <p class="muted small">Accepted: <b>Products report</b> (Item ID, Impr., Clicks, Cost, Conversions, Conv. value; line 2 = date range) for stop rules, and any <b>report segmented by Day</b> (Day, Campaign, Cost…) for daily / weekly spend. "All time" reports are refused: export a fixed date range.</p>
+      <p class="muted small">The type is detected from the columns: <b>Products</b> (Item ID), <b>Campaigns</b> (Day / Week / Month), <b>Search terms</b>, <b>Keywords</b>, <b>Device</b>, <b>Location</b>, <b>Day of week</b>, <b>Hour</b>. You can select several files at once. See the <a href="#" data-goto="guide">Report guide</a> for exactly how to export each one.</p>
       <button class="btn primary" id="upBtn">Upload</button> <span id="upMsg" class="small muted"></span>
     </div>
     <div class="grid kpis" id="adsKpis"></div>
@@ -77,7 +92,13 @@
     </div>
     <div class="grid two">
       <div class="card"><h3>Campaigns</h3><div class="table-wrap" style="max-height:420px"><table id="tblCampaigns"></table></div></div>
-      <div class="card"><h3>Spend by product <span class="sub">latest product report per store</span></h3><div class="table-wrap" style="max-height:420px"><table id="tblAdsProducts"></table></div></div>
+      <div class="card"><h3>Spend by segment uploads <span class="sub">device / location / time / campaign totals</span></h3><div class="table-wrap" style="max-height:420px"><div id="segList" class="small muted">Upload a Device, Location, Day-of-week or Hour report.</div></div></div>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <h3>Spend by product <span class="sub">for the selected period, with Shopify revenue for the same dates</span></h3>
+      <div class="filters"><input id="psSearch" placeholder="Search product…" style="min-width:240px"> <span class="muted small" id="psInfo"></span></div>
+      <div class="table-wrap"><table id="tblAdsProducts"></table></div>
+      <p class="muted small" id="psSources"></p>
     </div>
     <div class="card"><h3>Uploaded files</h3><div class="table-wrap"><table id="tblUploads"></table></div></div>
   </section>
@@ -93,6 +114,35 @@
       </div>
     </div>
     <div id="anaOut"></div>
+  </section>
+
+  <!-- ANALYSIS -->
+  <section id="tab-analysis" class="hidden">
+    <div class="card" style="margin-bottom:16px">
+      <h3>Account analysis <span class="sub">your stop rules + skill methods, for the selected period</span></h3>
+      <div class="filters">
+        <select id="anStore"><option value="">All stores</option></select>
+        <button class="btn primary" id="anRun">Analyse period</button>
+        <span class="muted small">Uses every report uploaded for the period: campaigns, products, search terms, keywords and segments.</span>
+      </div>
+    </div>
+    <div id="anOut"></div>
+    <div class="card" style="margin-top:16px">
+      <h3>AI report <span class="sub" id="aiStatus"></span></h3>
+      <div class="filters" style="align-items:flex-start">
+        <textarea id="aiQuestion" rows="2" style="flex:1;min-width:320px" placeholder="Optional question, e.g. 'Which products should get more budget next month?'"></textarea>
+        <button class="btn primary" id="aiRun">Generate AI report</button>
+      </div>
+      <p class="muted small">The AI gets the computed numbers above plus your project's instructions (analyst brief, report format, product stop rules), editable in Settings. It writes the report in your project format: summary, problems, best performers, STOP/REDUCE/MAINTAIN/SCALE/TEST, financial impact.</p>
+      <div id="aiOut"></div>
+      <h3 style="margin-top:20px">Previous AI reports</h3>
+      <div class="table-wrap" style="max-height:300px"><table id="tblAi"></table></div>
+    </div>
+  </section>
+
+  <!-- GUIDE -->
+  <section id="tab-guide" class="hidden">
+    <div class="card" id="guideBody"></div>
   </section>
 
   <!-- STORES -->
@@ -144,12 +194,18 @@
       <p><button class="btn primary" id="rulesSave">Save rules</button> <span id="rulesMsg" class="small muted"></span></p>
     </div>
     <div class="card" style="margin-top:16px">
+      <h3>AI instructions <span class="sub">project knowledge sent with every AI report</span></h3>
+      <textarea id="aiInstr" style="width:100%;height:320px;font-family:ui-monospace,monospace;font-size:12px"></textarea>
+      <p><button class="btn primary" id="aiInstrSave">Save</button> <button class="btn" id="aiInstrReset">Reset to project default</button> <span id="aiInstrMsg" class="small muted"></span></p>
+    </div>
+    <div class="card" style="margin-top:16px">
       <h3>Applied exclusions <span class="sub">used to flag products still spending after exclusion</span></h3>
       <div class="table-wrap" style="max-height:360px"><table id="tblExcl"></table></div>
     </div>
   </section>
 </main>
 <div id="toast" class="toast hidden"></div>
+<script src="/guide.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

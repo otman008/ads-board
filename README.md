@@ -19,6 +19,12 @@ Multi-store Shopify revenue dashboard + Google Ads product stop rules.
 | `SYNC_CRON` | no | Default `7 */2 * * *` (UTC) |
 | `FLOWMAIL_DATABASE_URL` | no | flowmail Postgres URL; enables "Import from flowmail" |
 | `FLOWMAIL_ENCRYPTION_KEY` | no | flowmail ENCRYPTION_KEY, to read its stored Shopify tokens |
+| `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | no | Enables AI reports |
+| `AI_MODEL` | no | Default `claude-sonnet-5-5` (Anthropic) or `anthropic/claude-sonnet-4.5` (OpenRouter) |
+
+## Reports
+
+Products, Campaigns (day/week/month), Search terms, Keywords, Device, Location, Day of week, Hour. See the in-app Report guide.
 
 ## Connecting a store
 

@@ -8,6 +8,9 @@ const flowmail = require('./lib/flowmail');
 const fx = require('./lib/fx');
 const { parseAdsCsv } = require('./lib/ads');
 const { analyze } = require('./lib/rules');
+const { analyzeAccount } = require('./lib/analysis');
+const { campaignRows } = require('./lib/adsdata');
+const ai = require('./lib/ai');
 const { buildWorkbook } = require('./lib/export');
 
 const app = express();
@@ -153,7 +156,7 @@ app.delete('/api/stores/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   db.transaction(() => {
     for (const t of ['orders', 'order_lines', 'refunds', 'refund_lines', 'products', 'exclusions', 'ads_daily']) db.prepare(`DELETE FROM ${t} WHERE store_id=?`).run(id);
-    db.prepare('DELETE FROM ads_products WHERE upload_id IN (SELECT id FROM ads_uploads WHERE store_id=?)').run(id);
+    for (const t of ['ads_products', 'ads_search_terms', 'ads_keywords', 'ads_segments']) db.prepare(`DELETE FROM ${t} WHERE upload_id IN (SELECT id FROM ads_uploads WHERE store_id=?)`).run(id);
     db.prepare('DELETE FROM ads_uploads WHERE store_id=?').run(id);
     db.prepare('DELETE FROM stores WHERE id=?').run(id);
   })();
@@ -202,8 +205,7 @@ app.get('/api/overview', wrap(async (req, res) => {
       const t = cv(r.t, s.currency, r.day); st.refunds += t; st.refunded_shipping += cv(r.sh, s.currency, r.day);
       if (daily[r.day]) daily[r.day].refunds += t;
     }
-    for (const a of db.prepare(`SELECT d.day, SUM(d.cost) cost, u.currency cur FROM ads_daily d JOIN ads_uploads u ON u.id=d.upload_id
-      WHERE d.store_id=? AND d.day BETWEEN ? AND ? GROUP BY d.day, u.currency`).all(s.id, from, to)) {
+    for (const a of campaignRows([s.id], from, to)) {
       const c = cv(a.cost, a.cur || s.ads_currency || 'USD', a.day); st.spend += c;
       if (daily[a.day]) daily[a.day].spend += c;
     }
@@ -228,7 +230,7 @@ app.get('/api/overview', wrap(async (req, res) => {
   for (const s of stores) for (const o of db.prepare('SELECT day, COUNT(*) n, SUM(total_sales) ts FROM orders WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day').all(s.id, pFrom, pTo)) {
     prevSales += cv(o.ts, s.currency, o.day); prevOrders += o.n;
   }
-  const hasAds = db.prepare('SELECT COUNT(*) n FROM ads_daily WHERE day BETWEEN ? AND ?').get(from, to).n > 0;
+  const hasAds = campaignRows(stores.map(s => s.id), from, to).length > 0;
   res.json({
     from, to, currency: cur, days, totals, prev: { from: pFrom, to: pTo, total_sales: r2(prevSales), orders: prevOrders },
     daily: Object.values(daily).map(d => ({ ...d, total_sales: r2(d.total_sales), refunds: r2(d.refunds), spend: r2(d.spend) })),
@@ -286,20 +288,30 @@ app.post('/api/ads/upload', wrap(async (req, res) => {
       .run(storeId, label, parsed.kind, from, to, currency, b.filename || '', parsed.rows.length);
     const uid = info.lastInsertRowid;
     if (parsed.kind === 'products') {
-      const ins = db.prepare('INSERT INTO ads_products(upload_id,item_id,title,product_key,market,impressions,clicks,cost,conversions,conv_value) VALUES(?,?,?,?,?,?,?,?,?,?)');
-      for (const r of parsed.rows) ins.run(uid, r.item_id, r.title, r.key, r.market, r.impressions, r.clicks, r.cost, r.conversions, r.conv_value);
+      const ins = db.prepare('INSERT INTO ads_products(upload_id,item_id,title,product_key,market,impressions,clicks,cost,conversions,conv_value,day,grain) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+      for (const r of parsed.rows) ins.run(uid, r.item_id, r.title, r.key, r.market, r.impressions, r.clicks, r.cost, r.conversions, r.conv_value, r.day, parsed.grain);
+    } else if (parsed.kind === 'campaigns') {
+      // A newer export replaces older rows for the same store/account/period start and grain.
+      const del = db.prepare("DELETE FROM ads_daily WHERE store_id=? AND day=? AND COALESCE(grain,'day')=? AND upload_id IN (SELECT id FROM ads_uploads WHERE store_id=? AND account_label=?)");
+      for (const d of new Set(parsed.rows.map(r => r.day))) del.run(storeId, d, parsed.grain, storeId, label);
+      const ins = db.prepare(`INSERT INTO ads_daily(upload_id,store_id,day,campaign,cost,clicks,impressions,conversions,conv_value,grain,campaign_type,budget,search_is,lost_is_budget,lost_is_rank)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      for (const r of parsed.rows) ins.run(uid, storeId, r.day, r.campaign, r.cost, r.clicks, r.impressions, r.conversions, r.conv_value, parsed.grain, r.campaign_type, r.budget, r.search_is, r.lost_is_budget, r.lost_is_rank);
+    } else if (parsed.kind === 'search_terms') {
+      const ins = db.prepare('INSERT INTO ads_search_terms(upload_id,term,match_type,campaign,ad_group,keyword,added,impressions,clicks,cost,conversions,conv_value) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+      for (const r of parsed.rows) ins.run(uid, r.term, r.match_type, r.campaign, r.ad_group, r.keyword, r.added, r.impressions, r.clicks, r.cost, r.conversions, r.conv_value);
+    } else if (parsed.kind === 'keywords') {
+      const ins = db.prepare('INSERT INTO ads_keywords(upload_id,keyword,match_type,campaign,ad_group,status,qs,exp_ctr,ad_rel,lp_exp,impressions,clicks,cost,conversions,conv_value) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      for (const r of parsed.rows) ins.run(uid, r.keyword, r.match_type, r.campaign, r.ad_group, r.status, r.qs, r.exp_ctr, r.ad_rel, r.lp_exp, r.impressions, r.clicks, r.cost, r.conversions, r.conv_value);
     } else {
-      // A newer daily export replaces older rows for the same store/account/day.
-      const days = [...new Set(parsed.rows.map(r => r.day))];
-      const del = db.prepare('DELETE FROM ads_daily WHERE store_id=? AND day=? AND upload_id IN (SELECT id FROM ads_uploads WHERE store_id=? AND account_label=?)');
-      for (const d of days) del.run(storeId, d, storeId, label);
-      const ins = db.prepare('INSERT INTO ads_daily(upload_id,store_id,day,campaign,cost,clicks,impressions,conversions,conv_value) VALUES(?,?,?,?,?,?,?,?,?)');
-      for (const r of parsed.rows) ins.run(uid, storeId, r.day, r.campaign, r.cost, r.clicks, r.impressions, r.conversions, r.conv_value);
+      const ins = db.prepare('INSERT INTO ads_segments(upload_id,dimension,value,campaign,impressions,clicks,cost,conversions,conv_value) VALUES(?,?,?,?,?,?,?,?,?)');
+      for (const r of parsed.rows) ins.run(uid, r.dimension, r.value, r.campaign, r.impressions, r.clicks, r.cost, r.conversions, r.conv_value);
     }
+    if (parsed.dimension) db.prepare('UPDATE ads_uploads SET kind=? WHERE id=?').run(`segments:${parsed.dimension}`, uid);
     return uid;
   })();
   if (from) fx.refreshRates(from).catch(() => {});
-  res.json({ id, kind: parsed.kind, rows: parsed.rows.length, range: { from, to, raw: parsed.range.raw, allTime: !!parsed.range.allTime }, currency });
+  res.json({ id, kind: parsed.kind, grain: parsed.grain, dimension: parsed.dimension, rows: parsed.rows.length, range: { from, to, raw: parsed.range.raw, allTime: !!parsed.range.allTime }, currency });
 }));
 
 app.get('/api/ads/uploads', (req, res) => {
@@ -319,7 +331,7 @@ app.delete('/api/ads/uploads/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   db.transaction(() => {
     db.prepare('DELETE FROM ads_products WHERE upload_id=?').run(id);
-    db.prepare('DELETE FROM ads_daily WHERE upload_id=?').run(id);
+    for (const t of ['ads_daily', 'ads_search_terms', 'ads_keywords', 'ads_segments']) db.prepare(`DELETE FROM ${t} WHERE upload_id=?`).run(id);
     db.prepare('DELETE FROM ads_uploads WHERE id=?').run(id);
   })();
   res.json({ ok: true });
@@ -331,17 +343,16 @@ app.get('/api/ads/spend', wrap(async (req, res) => {
   const cur = (req.query.currency || 'EUR').toUpperCase();
   const days = eachDay(from, to);
   const stores = db.prepare('SELECT * FROM stores ORDER BY name').all();
-  const lastDay = db.prepare('SELECT MAX(day) d FROM ads_daily').get().d;
+  const lastDay = db.prepare("SELECT MAX(day) d FROM ads_daily WHERE COALESCE(grain,'day')='day'").get().d;
   const l7to = lastDay && lastDay < to ? lastDay : to;
   const l7from = new Date(new Date(l7to) - 6 * 86400_000).toISOString().slice(0, 10);
   const daily = Object.fromEntries(days.map(d => [d, 0]));
   const perStore = [], campaigns = new Map();
   for (const s of stores) {
     let spend = 0, last7 = 0, clicks = 0, conv = 0, value = 0;
-    for (const a of db.prepare(`SELECT d.day, d.campaign, SUM(d.cost) cost, SUM(d.clicks) clicks, SUM(d.conversions) conv, SUM(d.conv_value) val, u.currency cur
-      FROM ads_daily d JOIN ads_uploads u ON u.id=d.upload_id WHERE d.store_id=? AND d.day BETWEEN ? AND ? GROUP BY d.day, d.campaign, u.currency`).all(s.id, l7from < from ? l7from : from, to)) {
+    for (const a of campaignRows([s.id], l7from < from ? l7from : from, to).map(r => ({ ...r, conv: r.conversions, val: r.conv_value }))) {
       const c = fx.convert(a.cost, a.cur || 'USD', cur, a.day) ?? a.cost;
-      if (a.day >= l7from && a.day <= l7to) last7 += c;
+      if (a.g === 'day' && a.day >= l7from && a.day <= l7to) last7 += c;
       if (a.day < from) continue;
       spend += c; clicks += a.clicks; conv += a.conv; value += fx.convert(a.val, a.cur || 'USD', cur, a.day) ?? a.val;
       daily[a.day] += c;
@@ -381,6 +392,139 @@ app.get('/api/ads/spend', wrap(async (req, res) => {
     totals: { spend: r2(perStore.reduce((s, x) => s + x.spend, 0)), last7: r2(perStore.reduce((s, x) => s + x.last7, 0)) },
   });
 }));
+
+// ---------- periods: bounds, monthly, spend by product ----------
+app.get('/api/bounds', (req, res) => {
+  const o = db.prepare('SELECT MIN(day) mn, MAX(day) mx FROM orders').get();
+  const a = db.prepare('SELECT MIN(day) mn, MAX(day) mx FROM ads_daily').get();
+  const u = db.prepare('SELECT MIN(date_from) mn, MAX(date_to) mx FROM ads_uploads').get();
+  const all = [o.mn, a.mn, u.mn].filter(Boolean).sort();
+  res.json({ from: all[0] || todayIso(), to: todayIso() });
+});
+
+app.get('/api/monthly', wrap(async (req, res) => {
+  const to = req.query.to || todayIso();
+  const from = req.query.from || '2000-01-01';
+  const cur = (req.query.currency || 'EUR').toUpperCase();
+  const storeFilter = req.query.store ? Number(req.query.store) : null;
+  const stores = db.prepare('SELECT * FROM stores ORDER BY name').all().filter(s => !storeFilter || s.id === storeFilter);
+  const rows = new Map();
+  const get = (store, month) => {
+    const k = `${store.id}|${month}`;
+    if (!rows.has(k)) rows.set(k, { store: store.name, store_id: store.id, month, orders: 0, total_sales: 0, shipping: 0, discounts: 0, refunds: 0, spend: 0, google_value: 0, margin_pct: store.margin_pct });
+    return rows.get(k);
+  };
+  const c = (v, f, d) => fx.convert(v, f, cur, d) ?? v;
+  for (const s of stores) {
+    for (const o of db.prepare('SELECT day, COUNT(*) n, SUM(total_sales) ts, SUM(shipping) sh, SUM(discounts) d FROM orders WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day').all(s.id, from, to)) {
+      const r = get(s, o.day.slice(0, 7)); r.orders += o.n; r.total_sales += c(o.ts, s.currency, o.day); r.shipping += c(o.sh, s.currency, o.day); r.discounts += c(o.d, s.currency, o.day);
+    }
+    for (const x of db.prepare('SELECT day, SUM(total) t FROM refunds WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day').all(s.id, from, to)) get(s, x.day.slice(0, 7)).refunds += c(x.t, s.currency, x.day);
+    for (const a of campaignRows([s.id], from, to)) {
+      const r = get(s, a.day.slice(0, 7)); r.spend += c(a.cost, a.cur || 'USD', a.day); r.google_value += c(a.conv_value, a.cur || 'USD', a.day);
+    }
+  }
+  const coverage = new Map(stores.map(st => [st.id, (db.prepare('SELECT MIN(day) d FROM orders WHERE store_id=?').get(st.id).d || '9999').slice(0, 7)]));
+  const out = [...rows.values()].map(r => r.month < coverage.get(r.store_id) ? ({
+    ...r, no_shopify: true, total_sales: null, shipping: null, discounts: null, refunds: null, net: null, roas: null, profit: null, spend: r2(r.spend), google_value: r2(r.google_value),
+  }) : ({
+    ...r, total_sales: r2(r.total_sales), shipping: r2(r.shipping), discounts: r2(r.discounts), refunds: r2(r.refunds), spend: r2(r.spend), google_value: r2(r.google_value),
+    net: r2(r.total_sales - r.refunds), roas: r.spend ? r2(r.total_sales / r.spend) : null,
+    profit: r.margin_pct ? r2(r.total_sales * r.margin_pct / 100 - r.spend) : null,
+  })).sort((a, b) => b.month.localeCompare(a.month) || a.store.localeCompare(b.store));
+  const byMonth = new Map();
+  for (const r of out) {
+    const m = byMonth.get(r.month) || { month: r.month, orders: 0, total_sales: 0, refunds: 0, spend: 0, net: 0 };
+    m.orders += r.orders; m.spend += r.spend;
+    if (r.no_shopify) m.partial = true; else { m.total_sales += r.total_sales; m.refunds += r.refunds; m.net += r.net; m.has_sales = true; }
+    byMonth.set(r.month, m);
+  }
+  const totals = [...byMonth.values()].map(m => ({ ...m, total_sales: m.has_sales ? r2(m.total_sales) : null, refunds: m.has_sales ? r2(m.refunds) : null, spend: r2(m.spend), net: m.has_sales ? r2(m.net) : null,
+      roas: m.spend && m.has_sales && !m.partial ? r2(m.total_sales / m.spend) : null }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+  res.json({ from, to, currency: cur, rows: out, months: totals });
+}));
+
+app.get('/api/product-spend', wrap(async (req, res) => {
+  const to = req.query.to || todayIso();
+  const from = req.query.from || '2000-01-01';
+  const cur = (req.query.currency || 'EUR').toUpperCase();
+  const storeFilter = req.query.store ? Number(req.query.store) : null;
+  const stores = db.prepare('SELECT * FROM stores').all().filter(s => !storeFilter || s.id === storeFilter);
+  const out = new Map(), used = [];
+  for (const s of stores) {
+    const titles = new Map(db.prepare('SELECT id,title FROM products WHERE store_id=?').all(s.id).map(p => [p.id, p.title]));
+    // 1) time-segmented product rows inside the range
+    const seg = db.prepare(`SELECT p.*, u.currency cur, u.account_label FROM ads_products p JOIN ads_uploads u ON u.id=p.upload_id
+      WHERE u.store_id=? AND p.day IS NOT NULL AND p.day BETWEEN ? AND ?`).all(s.id, from, to);
+    const segUploads = new Set(seg.map(r => r.upload_id));
+    // 2) whole-period product reports fully inside the range (latest per account, no double counting)
+    const periodUps = db.prepare(`SELECT u.* FROM ads_uploads u WHERE u.store_id=? AND u.kind='products' AND u.date_from>=? AND u.date_to<=?
+      AND NOT EXISTS (SELECT 1 FROM ads_products p WHERE p.upload_id=u.id AND p.day IS NOT NULL) ORDER BY u.id DESC`).all(s.id, from, to);
+    const chosen = [], covered = [];
+    for (const u of periodUps) {
+      if (covered.some(c => c.label === u.account_label && !(u.date_to < c.from || u.date_from > c.to))) continue; // overlaps a newer one
+      if (segUploads.size) continue; // prefer time-segmented data when present
+      chosen.push(u); covered.push({ label: u.account_label, from: u.date_from, to: u.date_to });
+    }
+    const rows = [...seg];
+    for (const u of chosen) for (const p of db.prepare('SELECT * FROM ads_products WHERE upload_id=?').all(u.id)) rows.push({ ...p, cur: u.currency, day: u.date_to });
+    if (segUploads.size) used.push(`${s.name}: day/month-segmented product data`);
+    for (const u of chosen) used.push(`${s.name}: product report ${u.date_from} → ${u.date_to}`);
+    for (const r of rows) {
+      const k = `${s.id}|${r.product_key}`;
+      const g = out.get(k) || { store_id: s.id, store: s.name, key: r.product_key, product_id: r.product_key.startsWith('p:') ? r.product_key.slice(2) : null, title: '', items: new Set(), impressions: 0, clicks: 0, cost: 0, conversions: 0, conv_value: 0 };
+      g.title = g.title || (g.product_id && titles.get(g.product_id)) || r.title; g.items.add(r.item_id);
+      g.impressions += r.impressions; g.clicks += r.clicks; g.cost += fx.convert(r.cost, r.cur || 'USD', cur, r.day) ?? r.cost;
+      g.conversions += r.conversions; g.conv_value += fx.convert(r.conv_value, r.cur || 'USD', cur, r.day) ?? r.conv_value;
+      out.set(k, g);
+    }
+    // Shopify revenue for the same range
+    const rev = new Map();
+    for (const [col, pre] of [['product_id', 'p:'], ['LOWER(sku)', 's:']]) {
+      for (const r of db.prepare(`SELECT ${col} k, day, SUM(total_sales) ts, COUNT(DISTINCT order_id) n FROM order_lines WHERE store_id=? AND day BETWEEN ? AND ? AND ${col} IS NOT NULL GROUP BY ${col}, day`).all(s.id, from, to)) {
+        const x = rev.get(pre + r.k) || { rev: 0, orders: 0 }; x.rev += fx.convert(r.ts, s.currency, cur, r.day) ?? r.ts; x.orders += r.n; rev.set(pre + r.k, x);
+      }
+    }
+    for (const g of out.values()) if (g.store_id === s.id) { const x = rev.get(g.key) || { rev: 0, orders: 0 }; g.revenue = x.rev; g.orders = x.orders; }
+  }
+  const rows = [...out.values()].map(g => ({
+    ...g, items: [...g.items], cost: r2(g.cost), conv_value: r2(g.conv_value), revenue: r2(g.revenue), ctr: g.impressions ? r2(g.clicks / g.impressions * 100) : 0,
+    cpc: g.clicks ? r2(g.cost / g.clicks) : 0, roas: g.cost ? r2(g.revenue / g.cost) : null, google_roas: g.cost ? r2(g.conv_value / g.cost) : null,
+  })).sort((a, b) => b.cost - a.cost);
+  res.json({ from, to, currency: cur, sources: used, rows, totals: { cost: r2(rows.reduce((t, r) => t + r.cost, 0)), revenue: r2(rows.reduce((t, r) => t + r.revenue, 0)) } });
+}));
+
+// ---------- account analysis + AI ----------
+app.get('/api/account-analysis', wrap(async (req, res) => {
+  const to = req.query.to || todayIso();
+  const from = req.query.from || new Date(Date.now() - 29 * 86400_000).toISOString().slice(0, 10);
+  res.json(analyzeAccount({ storeId: req.query.store ? Number(req.query.store) : null, from, to, currency: (req.query.currency || 'EUR').toUpperCase() }));
+}));
+app.get('/api/ai/status', (req, res) => res.json(ai.status()));
+app.get('/api/ai/instructions', (req, res) => res.json({ text: ai.getInstructions(), default: ai.DEFAULT_INSTRUCTIONS }));
+app.put('/api/ai/instructions', (req, res) => { ai.setInstructions(req.body?.text || ''); res.json({ ok: true }); });
+app.post('/api/ai/report', wrap(async (req, res) => {
+  const b = req.body || {};
+  let context, title, scope;
+  if (b.upload_id) {
+    const a = analyze(Number(b.upload_id));
+    scope = 'products'; title = `Product stop rules · ${a.store.name} · ${a.period.from} → ${a.period.to}`;
+    context = { type: 'product_stop_rules', store: a.store, period: a.period, currency: a.ads_currency, summary: a.summary, checks: a.checks, insights: a.insights,
+      products: a.products.filter(p => p.cost > 0).slice(0, 120).map(p => ({ title: p.title, status: p.status, tier: p.tier, cost: p.cost, clicks: p.clicks, ctr: p.ctr, cpc: p.cpc, conv: p.conversions, google_roas: p.google_roas, orders: p.orders, revenue: p.revenue, roas: p.roas, refunds_shop: p.refunds_shop, reasons: p.reasons, flags: p.flags, evidence: p.evidence })) };
+  } else {
+    const to = b.to || todayIso(), from = b.from || new Date(Date.now() - 29 * 86400_000).toISOString().slice(0, 10);
+    const a = analyzeAccount({ storeId: b.store ? Number(b.store) : null, from, to, currency: (b.currency || 'EUR').toUpperCase() });
+    scope = 'account'; title = `Account analysis · ${a.params.store} · ${from} → ${to}`;
+    context = { type: 'account_analysis', ...a, search_terms: { ...a.search_terms, negatives: a.search_terms.negatives.slice(0, 60) }, keywords: { ...a.keywords, wasted: a.keywords.wasted.slice(0, 40) } };
+  }
+  const out = await ai.generateReport(context, b.question);
+  const id = db.prepare('INSERT INTO ai_reports(scope,title,params,model,content) VALUES(?,?,?,?,?)').run(scope, title, JSON.stringify(b), out.model, out.text).lastInsertRowid;
+  res.json({ id, title, model: out.model, content: out.text });
+}));
+app.get('/api/ai/reports', (req, res) => res.json(db.prepare('SELECT id, created_at, scope, title, model FROM ai_reports ORDER BY id DESC LIMIT 100').all()));
+app.get('/api/ai/reports/:id', (req, res) => res.json(db.prepare('SELECT * FROM ai_reports WHERE id=?').get(Number(req.params.id)) || {}));
+app.delete('/api/ai/reports/:id', (req, res) => { db.prepare('DELETE FROM ai_reports WHERE id=?').run(Number(req.params.id)); res.json({ ok: true }); });
 
 // ---------- stop-rules analysis ----------
 app.get('/api/analysis/:id', wrap(async (req, res) => res.json(analyze(Number(req.params.id)))));
