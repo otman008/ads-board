@@ -41,6 +41,7 @@
 
   <!-- OVERVIEW -->
   <section id="tab-overview">
+    <div id="gapBanner"></div>
     <div class="grid kpis" id="kpis"></div>
     <div class="grid two">
       <div class="card"><h3><span class="grain-label">Total sales per day</span> <span class="sub" id="salesSub"></span></h3><div class="chart-box"><canvas id="chSales"></canvas></div></div>
@@ -49,12 +50,13 @@
     <div class="card">
       <h3>By store</h3>
       <div class="table-wrap"><table id="tblStores"></table></div>
-      <p class="muted small">Total sales = product sales − discounts + shipping + taxes, on the order date, before refunds. Refunds are counted on the day they were issued. Net = total sales − refunds. ROAS here = total sales ÷ ad spend (blended).</p>
+      <p class="muted small"><b>Total sales (Shopify)</b> matches Shopify's "Total sales over time" report: gross − discounts − returns + shipping + taxes. Orders are dated by processed date, returns by refund date. <b>Revenue (+refunds)</b> is the same with refunds added back (your stop-rules definition), and ROAS = revenue ÷ ad spend. Currency conversion uses daily ECB rates. Shopify uses its own rates, so converted totals can differ by about 1%.</p>
     </div>
   </section>
 
   <!-- MONTHLY -->
   <section id="tab-monthly" class="hidden">
+    <div id="mGap"></div>
     <div class="grid two">
       <div class="card"><h3>Total sales per month</h3><div class="chart-box"><canvas id="chMSales"></canvas></div></div>
       <div class="card"><h3>Ad spend per month</h3><div class="chart-box"><canvas id="chMSpend"></canvas></div></div>
@@ -79,10 +81,10 @@
       <div class="form-grid">
         <label>Store this account advertises<select id="upStore"></select></label>
         <label>Account label (optional)<input id="upLabel" placeholder="e.g. DE main account"></label>
-        <label>Ad account currency<select id="upCur"><option value="">Auto / store default</option><option>USD</option><option>EUR</option><option>GBP</option><option>DKK</option></select></label>
+        <label>Ad account currency<select id="upCur"><option value="">Auto (CSV column, else store setting)</option><option>USD</option><option>EUR</option><option>GBP</option><option>DKK</option></select></label>
         <label>CSV file(s)<input type="file" id="upFile" accept=".csv,.tsv,.txt" multiple></label>
       </div>
-      <p class="muted small">The type is detected from the columns: <b>Products</b> (Item ID), <b>Campaigns</b> (Day / Week / Month), <b>Search terms</b>, <b>Keywords</b>, <b>Device</b>, <b>Location</b>, <b>Day of week</b>, <b>Hour</b>. You can select several files at once. See the <a href="#" data-goto="guide">Report guide</a> for exactly how to export each one.</p>
+      <p class="muted small">Also accepts Shopify's <b>Total sales over time</b> export (by Day/Month, or by Product ID) for history older than the API can read. The type is detected from the columns: <b>Products</b> (Item ID), <b>Campaigns</b> (Day / Week / Month), <b>Search terms</b>, <b>Keywords</b>, <b>Device</b>, <b>Location</b>, <b>Day of week</b>, <b>Hour</b>. You can select several files at once. See the <a href="#" data-goto="guide">Report guide</a> for exactly how to export each one.</p>
       <button class="btn primary" id="upBtn">Upload</button> <span id="upMsg" class="small muted"></span>
     </div>
     <div class="grid kpis" id="adsKpis"></div>

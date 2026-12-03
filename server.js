@@ -6,7 +6,9 @@ const { encrypt, sign, verify, safeEqual } = require('./lib/crypto');
 const shopify = require('./lib/shopify');
 const flowmail = require('./lib/flowmail');
 const fx = require('./lib/fx');
-const { parseAdsCsv } = require('./lib/ads');
+const { parseAdsCsv, decode } = require('./lib/ads');
+const { isShopifyCsv, parseShopifyCsv } = require('./lib/shopifycsv');
+const revenue = require('./lib/revenue');
 const { analyze } = require('./lib/rules');
 const { analyzeAccount } = require('./lib/analysis');
 const { campaignRows } = require('./lib/adsdata');
@@ -155,7 +157,7 @@ app.patch('/api/stores/:id', wrap(async (req, res) => {
 app.delete('/api/stores/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   db.transaction(() => {
-    for (const t of ['orders', 'order_lines', 'refunds', 'refund_lines', 'products', 'exclusions', 'ads_daily']) db.prepare(`DELETE FROM ${t} WHERE store_id=?`).run(id);
+    for (const t of ['orders', 'order_lines', 'refunds', 'refund_lines', 'products', 'exclusions', 'ads_daily', 'shopify_history']) db.prepare(`DELETE FROM ${t} WHERE store_id=?`).run(id);
     for (const t of ['ads_products', 'ads_search_terms', 'ads_keywords', 'ads_segments']) db.prepare(`DELETE FROM ${t} WHERE upload_id IN (SELECT id FROM ads_uploads WHERE store_id=?)`).run(id);
     db.prepare('DELETE FROM ads_uploads WHERE store_id=?').run(id);
     db.prepare('DELETE FROM stores WHERE id=?').run(id);
@@ -185,55 +187,55 @@ app.get('/api/overview', wrap(async (req, res) => {
   const cur = (req.query.currency || getRules().display_currency || 'EUR').toUpperCase();
   const days = eachDay(from, to);
   const stores = db.prepare('SELECT * FROM stores ORDER BY name').all();
-  const daily = Object.fromEntries(days.map(d => [d, { day: d, total_sales: 0, refunds: 0, orders: 0, spend: 0 }]));
-  const byStore = [];
-  const totals = { orders: 0, gross: 0, discounts: 0, shipping: 0, taxes: 0, total_sales: 0, refunds: 0, refunded_shipping: 0, spend: 0, cancelled: 0 };
-  let fxMissing = new Set();
+  const daily = Object.fromEntries(days.map(d => [d, { day: d, total_sales: 0, revenue: 0, refunds: 0, orders: 0, spend: 0 }]));
+  const byStore = [], gaps = [];
+  const keys = ['orders', 'gross', 'discounts', 'shipping', 'taxes', 'revenue', 'refunds', 'total_sales', 'spend', 'spend_covered'];
+  const totals = Object.fromEntries(keys.map(k => [k, 0]));
+  const fxMissing = new Set();
   const cv = (amt, from_, day) => { const v = fx.convert(amt, from_, cur, day); if (v == null) { fxMissing.add(from_); return amt; } return v; };
 
   for (const s of stores) {
-    const st = { id: s.id, name: s.name, currency: s.currency, orders: 0, gross: 0, discounts: 0, shipping: 0, taxes: 0, total_sales: 0, refunds: 0, refunded_shipping: 0, spend: 0, cancelled: 0, last_sync: s.last_sync, sync_status: s.sync_status, daily: {} };
-    for (const o of db.prepare(`SELECT day, COUNT(*) n, SUM(cancelled) c, SUM(gross) g, SUM(discounts) d, SUM(shipping) sh, SUM(taxes) tx, SUM(total_sales) ts
-      FROM orders WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day`).all(s.id, from, to)) {
-      st.orders += o.n; st.cancelled += o.c; st.gross += cv(o.g, s.currency, o.day); st.discounts += cv(o.d, s.currency, o.day);
-      st.shipping += cv(o.sh, s.currency, o.day); st.taxes += cv(o.tx, s.currency, o.day);
-      const ts = cv(o.ts, s.currency, o.day); st.total_sales += ts;
-      if (daily[o.day]) { daily[o.day].total_sales += ts; daily[o.day].orders += o.n; }
-      st.daily[o.day] = (st.daily[o.day] || 0) + ts;
-    }
-    for (const r of db.prepare('SELECT day, SUM(total) t, SUM(shipping) sh FROM refunds WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day').all(s.id, from, to)) {
-      const t = cv(r.t, s.currency, r.day); st.refunds += t; st.refunded_shipping += cv(r.sh, s.currency, r.day);
-      if (daily[r.day]) daily[r.day].refunds += t;
+    const st = { id: s.id, name: s.name, currency: s.currency, last_sync: s.last_sync, sync_status: s.sync_status, ...Object.fromEntries(keys.map(k => [k, 0])), daily: {} };
+    const rv = revenue.dailyStore(s, from, to);
+    for (const [day, g] of rv.days) {
+      st.orders += g.orders; st.gross += cv(g.gross, s.currency, day); st.discounts += cv(g.discounts, s.currency, day);
+      st.shipping += cv(g.shipping, s.currency, day); st.taxes += cv(g.taxes, s.currency, day);
+      const before = cv(g.total_before, s.currency, day), ref = cv(g.refunds, s.currency, day);
+      st.revenue += before; st.refunds += ref; st.total_sales += before - ref;
+      if (daily[day]) { daily[day].revenue += before; daily[day].refunds += ref; daily[day].total_sales += before - ref; daily[day].orders += g.orders; }
     }
     for (const a of campaignRows([s.id], from, to)) {
       const c = cv(a.cost, a.cur || s.ads_currency || 'USD', a.day); st.spend += c;
+      if (rv.covered(a.day)) st.spend_covered += c; // ROAS only where Shopify data exists
       if (daily[a.day]) daily[a.day].spend += c;
     }
-    st.net = st.total_sales - st.refunds;
-    st.aov = st.orders ? st.total_sales / st.orders : 0;
-    st.roas = st.spend ? st.total_sales / st.spend : null;
-    for (const k of Object.keys(totals)) totals[k] += st[k];
-    st.daily = days.map(d => r2(st.daily[d] || 0));
-    for (const k of ['gross', 'discounts', 'shipping', 'taxes', 'total_sales', 'refunds', 'refunded_shipping', 'spend', 'net', 'aov']) st[k] = r2(st[k]);
+    st.covered_from = rv.coveredFrom; st.missing = rv.missing; st.has_all_orders = s.has_all_orders; st.history_from = rv.apiFrom;
+    if (rv.missing) gaps.push({ store: s.name, from: rv.missing[0], to: rv.missing[1], api_from: rv.apiFrom, has_all_orders: !!s.has_all_orders });
+    st.aov = st.orders ? st.revenue / st.orders : 0;
+    st.roas = st.spend_covered ? st.revenue / st.spend_covered : null;
+    for (const k of keys) totals[k] += st[k];
+    for (const k of [...keys.filter(k => k !== 'orders'), 'aov']) st[k] = r2(st[k]);
+    st.net = st.total_sales; // backwards compatible name
     st.roas = st.roas == null ? null : r2(st.roas);
     byStore.push(st);
   }
-  totals.net = totals.total_sales - totals.refunds;
-  totals.aov = totals.orders ? totals.total_sales / totals.orders : 0;
-  totals.roas = totals.spend ? totals.total_sales / totals.spend : null;
+  totals.net = totals.total_sales;
+  totals.aov = totals.orders ? totals.revenue / totals.orders : 0;
+  totals.roas = totals.spend_covered ? totals.revenue / totals.spend_covered : null;
   for (const k of Object.keys(totals)) if (totals[k] != null) totals[k] = r2(totals[k]);
-  // Previous period of equal length, for deltas
   const len = days.length;
   const pFrom = new Date(new Date(from) - len * 86400_000).toISOString().slice(0, 10);
   const pTo = new Date(new Date(from) - 86400_000).toISOString().slice(0, 10);
-  let prevSales = 0, prevOrders = 0;
-  for (const s of stores) for (const o of db.prepare('SELECT day, COUNT(*) n, SUM(total_sales) ts FROM orders WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day').all(s.id, pFrom, pTo)) {
-    prevSales += cv(o.ts, s.currency, o.day); prevOrders += o.n;
+  let prevSales = 0, prevOrders = 0, prevComplete = true;
+  for (const s of stores) {
+    const rv = revenue.dailyStore(s, pFrom, pTo);
+    if (rv.missing) prevComplete = false;
+    for (const [day, g] of rv.days) { prevSales += cv(g.total_before - g.refunds, s.currency, day); prevOrders += g.orders; }
   }
   const hasAds = campaignRows(stores.map(s => s.id), from, to).length > 0;
   res.json({
-    from, to, currency: cur, days, totals, prev: { from: pFrom, to: pTo, total_sales: r2(prevSales), orders: prevOrders },
-    daily: Object.values(daily).map(d => ({ ...d, total_sales: r2(d.total_sales), refunds: r2(d.refunds), spend: r2(d.spend) })),
+    from, to, currency: cur, days, totals, gaps, prev: { from: pFrom, to: pTo, total_sales: r2(prevSales), orders: prevOrders, complete: prevComplete },
+    daily: Object.values(daily).map(d => ({ ...d, total_sales: r2(d.total_sales), revenue: r2(d.revenue), refunds: r2(d.refunds), spend: r2(d.spend) })),
     stores: byStore, has_ads_daily: hasAds, fx_missing: [...fxMissing],
     fx: { USD: fx.rateInfo('EUR', 'USD', to) },
   });
@@ -279,7 +281,25 @@ app.post('/api/ads/upload', wrap(async (req, res) => {
   const storeId = Number(b.store_id);
   const store = db.prepare('SELECT * FROM stores WHERE id=?').get(storeId);
   if (!store) throw new Error('Pick the store this Google Ads account advertises');
-  const parsed = parseAdsCsv(Buffer.from(b.data_base64 || '', 'base64'));
+  const buf = Buffer.from(b.data_base64 || '', 'base64');
+  const text = decode(buf);
+  if (isShopifyCsv(text)) {
+    // Shopify "Total sales over time" export: exact report numbers for history the API can't reach
+    const sp = parseShopifyCsv(text, b.filename);
+    const from = b.date_from || sp.range.from, to = b.date_to || sp.range.to;
+    if (!from || !to) throw new Error('This Shopify export has no Day/Month column and no dates in the file name. Add a Day or Month column, or keep Shopify\'s file name (it contains the dates).');
+    const id = db.transaction(() => {
+      const uid = db.prepare('INSERT INTO ads_uploads(store_id,account_label,kind,date_from,date_to,currency,filename,rows) VALUES(?,?,?,?,?,?,?,?)')
+        .run(storeId, 'Shopify', sp.kind, from, to, store.currency, b.filename || '', sp.rows.length).lastInsertRowid;
+      const ins = db.prepare('INSERT INTO shopify_history(upload_id,store_id,day,grain,product_id,sku,title,orders,gross,discounts,reversals,net,shipping,taxes,total_sales) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      for (const r of sp.rows) ins.run(uid, storeId, r.day || from, sp.grain, r.product_id, r.sku, r.title, r.orders, r.gross, r.discounts, r.reversals, r.net, r.shipping, r.taxes, r.total_sales);
+      return uid;
+    })();
+    if (from) fx.refreshRates(from).catch(() => {});
+    const tot = sp.rows.reduce((t, r) => t + r.total_sales, 0);
+    return res.json({ id, kind: sp.kind, grain: sp.grain, rows: sp.rows.length, range: { from, to }, currency: store.currency, total_sales: Math.round(tot * 100) / 100 });
+  }
+  const parsed = parseAdsCsv(buf);
   const currency = (b.currency || parsed.currency || store.ads_currency || 'USD').toUpperCase();
   const from = b.date_from || parsed.range.from, to = b.date_to || parsed.range.to;
   const label = (b.account_label || '').trim() || store.name;
@@ -331,7 +351,7 @@ app.delete('/api/ads/uploads/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   db.transaction(() => {
     db.prepare('DELETE FROM ads_products WHERE upload_id=?').run(id);
-    for (const t of ['ads_daily', 'ads_search_terms', 'ads_keywords', 'ads_segments']) db.prepare(`DELETE FROM ${t} WHERE upload_id=?`).run(id);
+    for (const t of ['ads_daily', 'ads_search_terms', 'ads_keywords', 'ads_segments', 'shopify_history']) db.prepare(`DELETE FROM ${t} WHERE upload_id=?`).run(id);
     db.prepare('DELETE FROM ads_uploads WHERE id=?').run(id);
   })();
   res.json({ ok: true });
@@ -399,7 +419,7 @@ app.get('/api/bounds', (req, res) => {
   const a = db.prepare('SELECT MIN(day) mn, MAX(day) mx FROM ads_daily').get();
   const u = db.prepare('SELECT MIN(date_from) mn, MAX(date_to) mx FROM ads_uploads').get();
   const all = [o.mn, a.mn, u.mn].filter(Boolean).sort();
-  res.json({ from: all[0] || todayIso(), to: todayIso() });
+  res.json({ from: all[0] ? all[0].slice(0, 7) + '-01' : todayIso(), to: todayIso() });
 });
 
 app.get('/api/monthly', wrap(async (req, res) => {
@@ -411,36 +431,47 @@ app.get('/api/monthly', wrap(async (req, res) => {
   const rows = new Map();
   const get = (store, month) => {
     const k = `${store.id}|${month}`;
-    if (!rows.has(k)) rows.set(k, { store: store.name, store_id: store.id, month, orders: 0, total_sales: 0, shipping: 0, discounts: 0, refunds: 0, spend: 0, google_value: 0, margin_pct: store.margin_pct });
+    if (!rows.has(k)) rows.set(k, { store: store.name, store_id: store.id, month, orders: 0, revenue: 0, shipping: 0, discounts: 0, refunds: 0, spend: 0, google_value: 0, margin_pct: store.margin_pct });
     return rows.get(k);
   };
   const c = (v, f, d) => fx.convert(v, f, cur, d) ?? v;
+  const coverage = new Map();
   for (const s of stores) {
-    for (const o of db.prepare('SELECT day, COUNT(*) n, SUM(total_sales) ts, SUM(shipping) sh, SUM(discounts) d FROM orders WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day').all(s.id, from, to)) {
-      const r = get(s, o.day.slice(0, 7)); r.orders += o.n; r.total_sales += c(o.ts, s.currency, o.day); r.shipping += c(o.sh, s.currency, o.day); r.discounts += c(o.d, s.currency, o.day);
+    const rv = revenue.dailyStore(s, from, to);
+    coverage.set(s.id, rv.missing);
+    for (const [day, g] of rv.days) {
+      const r = get(s, day.slice(0, 7)); r.orders += g.orders;
+      r.revenue += c(g.total_before, s.currency, day); r.refunds += c(g.refunds, s.currency, day);
+      r.shipping += c(g.shipping, s.currency, day); r.discounts += c(g.discounts, s.currency, day);
     }
-    for (const x of db.prepare('SELECT day, SUM(total) t FROM refunds WHERE store_id=? AND day BETWEEN ? AND ? GROUP BY day').all(s.id, from, to)) get(s, x.day.slice(0, 7)).refunds += c(x.t, s.currency, x.day);
     for (const a of campaignRows([s.id], from, to)) {
       const r = get(s, a.day.slice(0, 7)); r.spend += c(a.cost, a.cur || 'USD', a.day); r.google_value += c(a.conv_value, a.cur || 'USD', a.day);
     }
   }
-  const coverage = new Map(stores.map(st => [st.id, (db.prepare('SELECT MIN(day) d FROM orders WHERE store_id=?').get(st.id).d || '9999').slice(0, 7)]));
-  const out = [...rows.values()].map(r => r.month < coverage.get(r.store_id) ? ({
-    ...r, no_shopify: true, total_sales: null, shipping: null, discounts: null, refunds: null, net: null, roas: null, profit: null, spend: r2(r.spend), google_value: r2(r.google_value),
-  }) : ({
-    ...r, total_sales: r2(r.total_sales), shipping: r2(r.shipping), discounts: r2(r.discounts), refunds: r2(r.refunds), spend: r2(r.spend), google_value: r2(r.google_value),
-    net: r2(r.total_sales - r.refunds), roas: r.spend ? r2(r.total_sales / r.spend) : null,
-    profit: r.margin_pct ? r2(r.total_sales * r.margin_pct / 100 - r.spend) : null,
-  })).sort((a, b) => b.month.localeCompare(a.month) || a.store.localeCompare(b.store));
+  const out = [...rows.values()].map(r => {
+    const miss = coverage.get(r.store_id);
+    const monthStart = r.month + '-01', monthEnd = new Date(Date.UTC(+r.month.slice(0, 4), +r.month.slice(5, 7), 0)).toISOString().slice(0, 10);
+    const s0 = monthStart < from ? from : monthStart, e0 = monthEnd > to ? to : monthEnd;
+    const fully = miss && miss[0] <= s0 && miss[1] >= e0, overlaps = miss && miss[0] <= e0 && miss[1] >= s0;
+    if (fully) return { ...r, no_shopify: true, revenue: null, total_sales: null, shipping: null, discounts: null, refunds: null, net: null, roas: null, profit: null, spend: r2(r.spend), google_value: r2(r.google_value) };
+    const partial = !!overlaps;
+    return {
+      ...r, partial, revenue: r2(r.revenue), total_sales: r2(r.revenue - r.refunds), shipping: r2(r.shipping), discounts: r2(r.discounts), refunds: r2(r.refunds),
+      spend: r2(r.spend), google_value: r2(r.google_value), net: r2(r.revenue - r.refunds),
+      roas: r.spend && !partial ? r2(r.revenue / r.spend) : null,
+      profit: r.margin_pct && !partial ? r2(r.revenue * r.margin_pct / 100 - r.spend) : null,
+    };
+  }).sort((a, b) => b.month.localeCompare(a.month) || a.store.localeCompare(b.store));
   const byMonth = new Map();
   for (const r of out) {
-    const m = byMonth.get(r.month) || { month: r.month, orders: 0, total_sales: 0, refunds: 0, spend: 0, net: 0 };
+    const m = byMonth.get(r.month) || { month: r.month, orders: 0, revenue: 0, total_sales: 0, refunds: 0, spend: 0, net: 0 };
     m.orders += r.orders; m.spend += r.spend;
-    if (r.no_shopify) m.partial = true; else { m.total_sales += r.total_sales; m.refunds += r.refunds; m.net += r.net; m.has_sales = true; }
+    if (r.no_shopify || r.partial) m.partial = true;
+    if (!r.no_shopify) { m.revenue += r.revenue; m.total_sales += r.total_sales; m.refunds += r.refunds; m.net += r.net; m.has_sales = true; }
     byMonth.set(r.month, m);
   }
-  const totals = [...byMonth.values()].map(m => ({ ...m, total_sales: m.has_sales ? r2(m.total_sales) : null, refunds: m.has_sales ? r2(m.refunds) : null, spend: r2(m.spend), net: m.has_sales ? r2(m.net) : null,
-      roas: m.spend && m.has_sales && !m.partial ? r2(m.total_sales / m.spend) : null }))
+  const totals = [...byMonth.values()].map(m => ({ ...m, revenue: m.has_sales ? r2(m.revenue) : null, total_sales: m.has_sales ? r2(m.total_sales) : null, refunds: m.has_sales ? r2(m.refunds) : null, spend: r2(m.spend), net: m.has_sales ? r2(m.net) : null,
+      roas: m.spend && m.has_sales && !m.partial ? r2(m.revenue / m.spend) : null }))
     .sort((a, b) => a.month.localeCompare(b.month));
   res.json({ from, to, currency: cur, rows: out, months: totals });
 }));
@@ -479,13 +510,11 @@ app.get('/api/product-spend', wrap(async (req, res) => {
       g.conversions += r.conversions; g.conv_value += fx.convert(r.conv_value, r.cur || 'USD', cur, r.day) ?? r.conv_value;
       out.set(k, g);
     }
-    // Shopify revenue for the same range
+    // Shopify revenue for the same range (API + imported Shopify history)
     const rev = new Map();
-    for (const [col, pre] of [['product_id', 'p:'], ['LOWER(sku)', 's:']]) {
-      for (const r of db.prepare(`SELECT ${col} k, day, SUM(total_sales) ts, COUNT(DISTINCT order_id) n FROM order_lines WHERE store_id=? AND day BETWEEN ? AND ? AND ${col} IS NOT NULL GROUP BY ${col}, day`).all(s.id, from, to)) {
-        const x = rev.get(pre + r.k) || { rev: 0, orders: 0 }; x.rev += fx.convert(r.ts, s.currency, cur, r.day) ?? r.ts; x.orders += r.n; rev.set(pre + r.k, x);
-      }
-    }
+    const pr = revenue.productRows(s, from, to);
+    if (pr.missing) used.push(`${s.name}: no Shopify product data for ${pr.missing[0]} → ${pr.missing[1]}`);
+    for (const r of pr.rows) { const x = rev.get(r.k) || { rev: 0, orders: 0 }; x.rev += fx.convert(r.rev, s.currency, cur, r.day) ?? r.rev; x.orders += r.orders; rev.set(r.k, x); }
     for (const g of out.values()) if (g.store_id === s.id) { const x = rev.get(g.key) || { rev: 0, orders: 0 }; g.revenue = x.rev; g.orders = x.orders; }
   }
   const rows = [...out.values()].map(g => ({

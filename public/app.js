@@ -110,17 +110,21 @@ async function loadOverview() {
   $('#fxinfo').textContent = d.fx.USD ? `1 EUR = ${d.fx.USD} USD (ECB, ${d.to})` : '';
   const delta = (now, prev) => { if (!prev) return ''; const p = (now / prev - 1) * 100; return `<div class="delta ${p >= 0 ? 'up' : 'down'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}% vs previous ${d.days.length} days</div>`; };
   const kpi = (label, value, extra = '') => `<div class="card kpi"><div class="label">${label}</div><div class="value">${value}</div>${extra}</div>`;
+  const partialSpend = d.has_ads_daily && Math.abs(t.spend - t.spend_covered) > 0.5;
   $('#kpis').innerHTML = [
-    kpi('Total sales', fmtMoney(t.total_sales, cur), delta(t.total_sales, d.prev.total_sales)),
-    kpi('Orders', fmtNum(t.orders), delta(t.orders, d.prev.orders)),
+    kpi('Total sales <span class="muted">(Shopify report)</span>', fmtMoney(t.total_sales, cur), (d.prev.complete ? delta(t.total_sales, d.prev.total_sales) : '') + '<div class="delta">after returns, like Shopify</div>'),
+    kpi('Revenue <span class="muted">(refunds added back)</span>', fmtMoney(t.revenue, cur), '<div class="delta">used for ROAS (stop-rules definition)</div>'),
+    kpi('Orders', fmtNum(t.orders), d.prev.complete ? delta(t.orders, d.prev.orders) : ''),
     kpi('Avg. order value', fmtMoney(t.aov, cur, 2)),
     kpi('Shipping charged', fmtMoney(t.shipping, cur)),
     kpi('Discounts', fmtMoney(t.discounts, cur)),
-    kpi('Refunds', fmtMoney(t.refunds, cur), `<div class="delta">${t.total_sales ? ((t.refunds / t.total_sales) * 100).toFixed(1) : 0}% of sales</div>`),
-    kpi('Net after refunds', fmtMoney(t.net, cur)),
-    kpi('Ad spend', d.has_ads_daily ? fmtMoney(t.spend, cur) : '–', d.has_ads_daily ? '' : '<div class="delta">upload daily CSV</div>'),
-    kpi('Blended ROAS', t.roas ? fmtNum(t.roas, 2) : '–', t.roas ? '<div class="delta">total sales ÷ spend</div>' : ''),
+    kpi('Refunds / returns', fmtMoney(t.refunds, cur), `<div class="delta">${t.revenue ? ((t.refunds / t.revenue) * 100).toFixed(1) : 0}% of revenue</div>`),
+    kpi('Ad spend', d.has_ads_daily ? fmtMoney(t.spend, cur) : '–', d.has_ads_daily ? (partialSpend ? `<div class="delta">${fmtMoney(t.spend_covered, cur)} on days with Shopify data</div>` : '') : '<div class="delta">upload campaign CSV</div>'),
+    kpi('Blended ROAS', t.roas ? fmtNum(t.roas, 2) : '–', t.roas ? `<div class="delta">revenue ÷ spend${partialSpend ? ' (days with Shopify data only)' : ''}</div>` : ''),
   ].join('');
+  $('#gapBanner').innerHTML = d.gaps.length ? `<div class="card" style="margin-bottom:16px;border-color:var(--serious)"><h3>⚠ Shopify history missing for part of this period</h3>
+    ${d.gaps.map(g => `<div class="small">• <b>${esc(g.store)}</b>: no Shopify data ${g.from} → ${g.to}${g.has_all_orders ? '' : '. Its Shopify connection only reads the last 60 days of orders (no <code>read_all_orders</code>)'}.</div>`).join('')}
+    <p class="small muted">Totals above exclude those days, and ROAS only uses ad spend from days that have Shopify data. To fill the gap, export Shopify <b>Analytics → Total sales over time</b> (by Day or Month) and drop the CSV into <a href="#" data-goto="ads">Google Ads → Upload</a>. It's recognised automatically. Or add <code>read_all_orders</code> to the app's scopes and run a full resync.</p></div>` : '';
   if (d.fx_missing.length) toast(`No exchange rate for ${d.fx_missing.join(', ')}: amounts shown unconverted.`);
   $('#salesSub').textContent = `${state.stores.length || d.stores.length} stores, ${cur}`;
   const bs = bucket(d.days, d.daily.map(x => x.total_sales)), bp = bucket(d.days, d.daily.map(x => x.spend));
@@ -131,12 +135,12 @@ async function loadOverview() {
   renderTable($('#tblStores'), [
     { k: 'name', label: 'Store', html: r => `<span class="status-dot ${r.sync_status === 'ok' ? 'ok' : r.sync_status === 'error' ? 'error' : 'syncing'}"></span>${esc(r.name)} <span class="muted small">${esc(r.currency || '')}</span>` },
     { k: 'orders', label: 'Orders', n: 1, fmt: v => fmtNum(v) },
-    { k: 'total_sales', label: 'Total sales', n: 1, fmt: v => fmtMoney(v, cur) },
+    { k: 'total_sales', label: 'Total sales (Shopify)', n: 1, html: r => fmtMoney(r.total_sales, cur) + (r.missing ? `<div class="small" style="color:var(--serious)">no data before ${esc(r.covered_from)}</div>` : '') },
+    { k: 'revenue', label: 'Revenue (+refunds)', n: 1, fmt: v => fmtMoney(v, cur) },
     { k: 'shipping', label: 'Shipping', n: 1, fmt: v => fmtMoney(v, cur) },
     { k: 'discounts', label: 'Discounts', n: 1, fmt: v => fmtMoney(v, cur) },
     { k: 'taxes', label: 'Taxes', n: 1, fmt: v => fmtMoney(v, cur) },
     { k: 'refunds', label: 'Refunds', n: 1, fmt: v => fmtMoney(v, cur) },
-    { k: 'net', label: 'Net', n: 1, fmt: v => fmtMoney(v, cur) },
     { k: 'aov', label: 'AOV', n: 1, fmt: v => fmtMoney(v, cur, 2) },
     { k: 'spend', label: 'Ad spend', n: 1, fmt: v => v ? fmtMoney(v, cur) : '–' },
     { k: 'roas', label: 'ROAS', n: 1, fmt: v => v ? fmtNum(v, 2) : '–' },
@@ -155,11 +159,12 @@ async function loadMonthly() {
   const d = await api(`/api/monthly?from=${state.from}&to=${state.to}&currency=${state.currency}${sel.value ? `&store=${sel.value}` : ''}`);
   const cur = d.currency;
   barChart('chMSales', d.months.map(m => m.month), d.months.map(m => m.total_sales || 0), '--series-1');
+  $('#mGap').innerHTML = d.months.some(m => m.partial) ? '<p class="small" style="color:var(--serious)">Some months have no or partial Shopify data (see the rows marked). Upload Shopify\'s <b>Total sales over time</b> export by Month to complete them.</p>' : '';
   barChart('chMSpend', d.months.map(m => m.month), d.months.map(m => m.spend), '--series-2');
-  const money = k => ({ k, label: { total_sales: 'Total sales', refunds: 'Refunds', net: 'Net', spend: 'Ad spend', shipping: 'Shipping', discounts: 'Discounts', profit: 'Profit after ads', google_value: 'Google conv. value' }[k], n: 1, fmt: v => v == null ? '–' : fmtMoney(v, cur) });
-  renderTable($('#tblMonths'), [{ k: 'month', label: 'Month', html: r => `${esc(r.month)}${r.partial ? ' <span class="muted small">(Shopify history incomplete)</span>' : ''}` }, { k: 'orders', label: 'Orders', n: 1, fmt: v => fmtNum(v) }, money('total_sales'), money('refunds'), money('net'), money('spend'),
+  const money = k => ({ k, label: { total_sales: 'Total sales (Shopify)', revenue: 'Revenue (+refunds)', refunds: 'Refunds', net: 'Net', spend: 'Ad spend', shipping: 'Shipping', discounts: 'Discounts', profit: 'Profit after ads', google_value: 'Google conv. value' }[k], n: 1, fmt: v => v == null ? '–' : fmtMoney(v, cur) });
+  renderTable($('#tblMonths'), [{ k: 'month', label: 'Month', html: r => `${esc(r.month)}${r.partial ? ' <span class="small" style="color:var(--serious)">(Shopify data incomplete)</span>' : ''}` }, { k: 'orders', label: 'Orders', n: 1, fmt: v => fmtNum(v) }, money('total_sales'), money('refunds'), money('revenue'), money('spend'),
     { k: 'roas', label: 'ROAS', n: 1, fmt: v => v == null ? '–' : fmtNum(v, 2) }], [...d.months].reverse(), { sortKey: 'month' });
-  renderTable($('#tblMonthStores'), [{ k: 'month', label: 'Month' }, { k: 'store', label: 'Store', html: r => `${esc(r.store)}${r.no_shopify ? ' <span class="muted small">(no Shopify data synced)</span>' : ''}` }, { k: 'orders', label: 'Orders', n: 1, fmt: v => fmtNum(v) }, money('total_sales'), money('shipping'), money('discounts'), money('refunds'), money('net'), money('spend'),
+  renderTable($('#tblMonthStores'), [{ k: 'month', label: 'Month' }, { k: 'store', label: 'Store', html: r => `${esc(r.store)}${r.no_shopify ? ' <span class="small" style="color:var(--serious)">(no Shopify data)</span>' : r.partial ? ' <span class="small" style="color:var(--serious)">(partial)</span>' : ''}` }, { k: 'orders', label: 'Orders', n: 1, fmt: v => fmtNum(v) }, money('total_sales'), money('shipping'), money('discounts'), money('refunds'), money('revenue'), money('spend'),
     { k: 'roas', label: 'ROAS', n: 1, fmt: v => v == null ? '–' : fmtNum(v, 2) }, money('profit')], d.rows, { sortKey: 'month' });
 }
 async function loadProducts() {
@@ -223,7 +228,8 @@ async function loadAds() {
     { k: 'id', label: '#', n: 1 }, { k: 'store_name', label: 'Store' }, { k: 'account_label', label: 'Account' },
     { k: 'kind', label: 'Type', fmt: v => kindLabel(v) },
     { k: 'date_from', label: 'Period', html: r => r.date_from ? `${r.date_from} → ${r.date_to}` : '<span style="color:var(--critical)">unknown: set dates</span>' },
-    { k: 'currency', label: 'Cur.' }, { k: 'rows', label: 'Rows', n: 1 },
+    { k: 'currency', label: 'Currency', html: r => r.kind.startsWith('shopify') ? esc(r.currency || '') : `<select data-upcur="${r.id}">${['USD', 'EUR', 'GBP', 'DKK', 'CHF', 'SEK', 'NOK', 'PLN', 'AUD', 'CAD'].map(c => `<option ${c === r.currency ? 'selected' : ''}>${c}</option>`).join('')}</select>` },
+    { k: 'rows', label: 'Rows', n: 1 },
     { k: 'cost', label: 'Spend', n: 1, html: r => fmtMoney((r.cost_p || 0) + (r.cost_d || 0), r.currency || 'USD', 2) },
     { k: 'uploaded_at', label: 'Uploaded', fmt: v => (v || '').slice(0, 16) },
     { k: 'x', label: '', html: r => `${r.kind === 'products' ? `<button class="btn" data-ana="${r.id}">Stop rules</button> ` : ''}<button class="btn" data-editup="${r.id}">Dates</button> <button class="btn danger" data-delup="${r.id}">Delete</button>` },
@@ -256,6 +262,10 @@ function renderSegments(segs, cur) {
     <table><thead><tr><th>${esc(dim.replace('_', ' '))}</th><th class="n">Spend</th><th class="n">Share</th><th class="n">Conv.</th><th class="n">ROAS</th><th>Suggestion</th></tr></thead><tbody>
     ${L.rows.slice(0, 25).map(r => `<tr><td>${esc(r.value)}</td><td class="n">${fmtMoney(r.cost, cur, 2)}</td><td class="n">${fmtNum(r.share, 1)}%</td><td class="n">${fmtNum(r.conv, 1)}</td><td class="n">${r.roas ?? '–'}</td><td>${r.adj ? `<span class="flag">${esc(r.adj)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`).join('')).join('');
 }
+$('#tblUploads').onchange = async e => {
+  const id = e.target.dataset.upcur; if (!id) return;
+  await api(`/api/ads/uploads/${id}`, { method: 'PATCH', body: { currency: e.target.value } }); toast(`Upload #${id} now treated as ${e.target.value}`); loadAds();
+};
 $('#tblUploads').onclick = async e => {
   const b = e.target;
   if (b.dataset.ana) { showTab('rules'); setTimeout(() => { $('#anaUpload').value = b.dataset.ana; runAnalysis(); }, 300); }
@@ -277,7 +287,7 @@ $('#upBtn').onclick = async () => {
       let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
       try {
         const r = await api('/api/ads/upload', { method: 'POST', body: { store_id: $('#upStore').value, account_label: $('#upLabel').value, currency: $('#upCur').value, filename: f.name, data_base64: btoa(bin) } });
-        msgs.push(`${f.name}: ${kindLabel(r.dimension ? 'segments:' + r.dimension : r.kind)}${r.grain ? ' by ' + r.grain : ''}, ${r.rows} rows, ${r.range.from ? `${r.range.from} → ${r.range.to}` : r.range.allTime ? 'ALL TIME: re-export with dates' : 'no date range found: set it'} (${r.currency})`);
+        msgs.push(`${f.name}: ${kindLabel(r.dimension ? 'segments:' + r.dimension : r.kind)}${r.grain ? ' by ' + r.grain : ''}, ${r.rows} rows,${r.total_sales != null ? ` total sales ${fmtMoney(r.total_sales, r.currency, 2)},` : ''} ${r.range.from ? `${r.range.from} → ${r.range.to}` : r.range.allTime ? 'ALL TIME: re-export with dates' : 'no date range found: set it'} (${r.currency})`);
       } catch (e) { msgs.push(`${f.name}: ${e.message}`); }
     }
   } finally { $('#upBtn').disabled = false; }
@@ -286,7 +296,7 @@ $('#upBtn').onclick = async () => {
   loadAds();
 };
 
-const kindLabel = v => ({ products: 'Products', daily: 'Campaigns (daily)', campaigns: 'Campaigns', search_terms: 'Search terms', keywords: 'Keywords', 'segments:device': 'Device', 'segments:location': 'Location', 'segments:day_of_week': 'Day of week', 'segments:hour': 'Hour of day', 'segments:campaign': 'Campaign totals' })[v] || v;
+const kindLabel = v => ({ shopify_sales: 'Shopify total sales', shopify_products: 'Shopify sales by product', products: 'Products', daily: 'Campaigns (daily)', campaigns: 'Campaigns', search_terms: 'Search terms', keywords: 'Keywords', 'segments:device': 'Device', 'segments:location': 'Location', 'segments:day_of_week': 'Day of week', 'segments:hour': 'Hour of day', 'segments:campaign': 'Campaign totals' })[v] || v;
 
 // ---------- markdown (AI output) ----------
 function md(src) {
@@ -352,7 +362,7 @@ async function runAccountAnalysis() {
   const m = v => fmtMoney(v, cur, 2);
   $('#anOut').innerHTML = `
   <div class="grid kpis">
-    ${k('Ad spend', fmtMoney(s.spend, cur))}${k('Shopify revenue', fmtMoney(s.shopify_revenue, cur), `${fmtNum(s.shopify_orders)} orders`)}${k('Blended ROAS', s.blended_roas ?? '–', 'Shopify ÷ spend')}
+    ${k('Ad spend', fmtMoney(s.spend, cur))}${k('Shopify revenue', fmtMoney(s.shopify_revenue, cur), `${fmtNum(s.shopify_orders)} orders`)}${k('Blended ROAS', s.blended_roas ?? '–', 'revenue ÷ spend on days with Shopify data')}
     ${k('Google ROAS', s.google_roas ?? '–', `${fmtNum(s.google_conversions, 1)} conv.`)}${k('CPA (Google)', s.cpa != null ? m(s.cpa) : '–')}
     ${k('Profit after ads', s.profit_after_ads != null ? fmtMoney(s.profit_after_ads, cur) : '–', s.profit_after_ads != null ? `break-even ROAS ${s.break_even_roas}` : 'set store margins')}
     ${k('Est. monthly savings', fmtMoney(s.est_monthly_savings, cur), 'from STOP + REDUCE')}

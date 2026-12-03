@@ -44,6 +44,14 @@ window.REPORT_GUIDE = `
 <li><b>Device / Location / Time:</b> <i>Insights and reports → When and where ads showed</i> (Devices, Locations, Day &amp; hour), then download.</li>
 </ul>
 
+<h3 style="margin-top:20px">Shopify history (only if a store shows "Shopify history missing")</h3>
+<p class="small">Without the <code>read_all_orders</code> access scope, Shopify only gives apps the last 60 days of orders. For older periods, upload Shopify's own report:</p>
+<ul class="small">
+<li><b>Store totals:</b> Shopify admin → <i>Analytics → Reports → Total sales over time</i>. Set the dates, group by <b>Day</b> or <b>Month</b>, keep the columns Orders, Gross sales, Discounts, Returns / Sales reversals, Net sales, Shipping charges, Taxes, Total sales. Then <i>Export → CSV</i>.</li>
+<li><b>By product</b> (stop rules on old periods): same report, but in the ShopifyQL editor change <code>TIMESERIES month</code> to <code>GROUP BY product_id, product_title</code> (or add <code>month</code> to also slice by month). Export with the <b>exact same dates</b> as the Google Ads product report, and keep Shopify's file name (it contains the dates).</li>
+<li>Upload in the Google Ads tab and pick the store. These numbers then fill every day before the API window.</li>
+</ul>
+
 <h3 style="margin-top:20px">Suggested routine</h3>
 <table>
 <thead><tr><th>When</th><th>Upload</th><th>Then</th></tr></thead>
