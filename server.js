@@ -561,7 +561,19 @@ cron.schedule(process.env.SYNC_CRON || '7 */2 * * *', () => syncAll().catch(e =>
 cron.schedule('20 16 * * *', () => fx.refreshRates().catch(e => console.error('[fx]', e.message)), { timezone: 'UTC' });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Ads Board on :${PORT}`);
   fx.refreshRates().catch(e => console.error('[fx] initial load failed:', e.message));
 });
+
+// Clean shutdown: Railway sends SIGTERM when a new deploy replaces this one.
+// Exiting with code 0 stops it from being reported as a crash.
+let stopping = false;
+function shutdown(sig) {
+  if (stopping) return; stopping = true;
+  console.log(`[shutdown] ${sig}: closing`);
+  server.close(() => { try { db.close(); } catch {} process.exit(0); });
+  setTimeout(() => { try { db.close(); } catch {} process.exit(0); }, 5000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
