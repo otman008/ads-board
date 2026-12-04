@@ -17,6 +17,11 @@ const { buildWorkbook } = require('./lib/export');
 
 const app = express();
 app.set('trust proxy', 1);
+// A retired copy can forward every request to the live one (set REDIRECT_TO on the old service).
+if (process.env.REDIRECT_TO) {
+  const target = process.env.REDIRECT_TO.replace(/\/$/, '');
+  app.use((req, res, next) => (req.path === '/healthz' ? next() : res.redirect(301, target + req.originalUrl)));
+}
 app.use(express.json({ limit: '60mb' }));
 
 const PASSWORD = process.env.APP_PASSWORD;
